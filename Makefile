@@ -1,31 +1,42 @@
 .PHONY: all core-check linux psp psp-profile psp-deploy psp-pull psp-shell psp-psplink psp-check test-report-perf clean test-load test-linux scan-all music-test
 
-V      := ./v_linux/v/vnew
+V      ?= ./v_linux/v/vnew
 VFLAGS := -g
+CORE_CHECK ?= /tmp/oneshot-core-check
 SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
 SDL_LIBS   := $(shell pkg-config --libs sdl2 openal 2>/dev/null)
 
-all: core-check linux
+
+# Original game data is never downloaded. The sibling game/ layout is also supported.
+GAME_DIR ?= $(if $(wildcard $(CURDIR)/game/gamedata),$(CURDIR)/game,$(CURDIR)/../game)
+PSP_OUTPUT ?= $(CURDIR)/exporters/psp-rust/dist
+export V_C_ERROR_BUG_REPORT_DISABLED := 1
+
+all: linux
 
 core-check:
 	@echo "[core] compile-check"
-	$(V) $(VFLAGS) -o /tmp/oneshot-core-check cmd/loadtest/main.v
+	$(V) $(VFLAGS) -o "$(CORE_CHECK)" cmd/loadtest/main.v
 
 test-load: core-check
 	@echo "[core] run gamedata load test"
-	/tmp/oneshot-core-check
+	"$(CORE_CHECK)"
 
 test-linux:
 	$(V) -cc "$(CC)" test core exporters/linux_sdl2/openal
 	CFLAGS="$(SDL_CFLAGS)" LDFLAGS="$(SDL_LIBS)" $(V) -cc "$(CC)" -d dynamic_boehm test exporters/linux_sdl2/src
 
-linux: core-check
+linux:
+	+bash tools/build-linux.sh "$(GAME_DIR)"
+
+.PHONY: _linux-native
+_linux-native: core-check
 	@echo "[exporter] build linux/sdl2"
 	@# The system Boehm GC avoids the bundled GC crash in Wayland/libdecor.
-	$(V) $(VFLAGS) -d dynamic_boehm -cflags "$(SDL_CFLAGS)" -ldflags "$(SDL_LIBS)" -o ./oneshot-linux exporters/linux_sdl2/src
+	$(V) $(VFLAGS) -d dynamic_boehm -cflags "$(SDL_CFLAGS)" -ldflags "$(SDL_LIBS) $(VNIKO_LOCAL_RPATH)" -o ./oneshot-linux exporters/linux_sdl2/src
 
 psp:
-	$(MAKE) -C exporters/psp umd
+	+bash exporters/psp-rust/build.sh --sprint --32mb --profile --cso --game "$(GAME_DIR)" --output "$(PSP_OUTPUT)"
 
 psp-profile:
 	$(MAKE) -C exporters/psp psp-profile

@@ -59,6 +59,50 @@ def texture_offset(data):
     return cursor + 2
 
 
+
+def psp_font_alpha(data):
+    """Losslessly pack an uncompressed SpriteFont atlas as PSP alpha bytes."""
+    magic, _, version, flags, size = XNB_HEADER.unpack_from(data)
+    if magic != b"XNB" or version not in (4, 5) or flags & 0xC0 or size != len(data):
+        raise ValueError("wqy SpriteFont must be an uncompressed XNB")
+    cursor = 10
+
+    def read_7bit():
+        nonlocal cursor
+        number = 0
+        for shift in range(0, 35, 7):
+            byte = data[cursor]
+            cursor += 1
+            number |= (byte & 127) << shift
+            if byte < 128:
+                return number
+        raise ValueError("invalid SpriteFont object table")
+
+    readers = read_7bit()
+    if not 1 < readers < 50:
+        raise ValueError("invalid SpriteFont reader count")
+    names = []
+    for _ in range(readers):
+        length = read_7bit()
+        names.append(data[cursor:cursor + length].split(b",", 1)[0])
+        cursor += length + 4
+    shared, font, texture = read_7bit(), read_7bit(), read_7bit()
+    if shared or not 0 < font <= readers or not 0 < texture <= readers:
+        raise ValueError("invalid SpriteFont object references")
+    if not names[font - 1].endswith(b".SpriteFontReader") or names[texture - 1] != READER:
+        raise ValueError("invalid SpriteFont object types")
+    surface, width, height, mips, length = TEXTURE_HEADER.unpack_from(data, cursor)
+    offset = cursor + TEXTURE_HEADER.size
+    if surface != 0 or not (1 <= width <= 8192 and 1 <= height <= 8192) or mips != 1:
+        raise ValueError("unsupported SpriteFont atlas")
+    if length != width * height * 4 or offset + length >= len(data):
+        raise ValueError("invalid SpriteFont pixel data")
+    alpha = data[offset + 3:offset + length:4]
+    header = bytearray(data[:offset])
+    struct.pack_into("<I", header, 6, len(data) - length + len(alpha))
+    TEXTURE_HEADER.pack_into(header, cursor, 0x38414650, width, height, 1, len(alpha))
+    return header + alpha + data[offset + length:]
+
 def resize_texture(data, relative_path):
     """Return a converted file, or None when the original should be copied."""
     offset = texture_offset(data)
@@ -93,6 +137,15 @@ def resize_texture(data, relative_path):
         sampling = Image.Resampling.LANCZOS
     # A narrow image may already fit the non-atlas screen policy.
     if stored == (width, height):
+        return None
+    # Maps 212/213/225 draw the boat, flight and Rue frames at 200%. Preserve their
+    # native texels rather than shrinking to 240x180 before scaling up.
+    if ((width, height) == (320, 240) and relative_path.parent == Path("pictures")
+            and relative_path.stem in {"sol_glenboat1", "sol_glenboat2",
+                                       "sol_glenboat3", "sol_glenboat4",
+                                       "sol_flight1", "sol_flight2",
+                                       "sol_flight3", "sol_flight4",
+                                       "sol_rue"}):
         return None
     image = Image.frombytes("RGBA", (width, height), data[start:start + length])
     pixels = image.resize(stored, sampling).tobytes()
@@ -187,6 +240,10 @@ def stage_content(source, output):
                 target.write_bytes(replacement)
                 count += 1
                 saved += path.stat().st_size - len(replacement)
+            if (relative.parent == Path(".") and relative.suffix == ".xnb"
+                    and relative.stem.startswith("wqy-microhei")
+                    and relative.stem.endswith(("_zh_cn", "_zh_cht"))):
+                target.with_suffix(".a8f").write_bytes(psp_font_alpha(path.read_bytes()))
         backup = Path(temp) / "previous"
         if output.exists():
             output.rename(backup)

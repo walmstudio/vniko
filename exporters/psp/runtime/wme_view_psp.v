@@ -260,25 +260,35 @@ fn (mut e Exporter) draw_wme_boot(boot gamescript.BootManager, mut host WmeBootH
 			src := SdlRect{r.x, r.y, r.w, r.h}
 			bulb := host.assets.load('the_world_machine/bulb_anim_24')!
 			light := host.assets.load('the_world_machine/bulb_anim_24_lightmap')!
-			x, y := (canvas.x / 8 - 24) * 4, (canvas.y / 8 - 24) * 4
-			draw_game_texture(e.renderer, bulb, src, SdlRect{x + 4, y + 4, 192, 192}, alpha,
-				C.SDL_BLENDMODE_BLEND, 0)
-			draw_game_texture(e.renderer, bulb, src, SdlRect{x, y, 192, 192}, alpha,
-				C.SDL_BLENDMODE_BLEND, 255)
-			draw_game_texture(e.renderer, light, src, SdlRect{x, y, 192, 192},
-				boot.bulb.light_alpha(alpha), C.SDL_BLENDMODE_ADD, 255)
-			mut line_y := (canvas.y / 4 + 48) * 2
+			// Fit the icon and both translated paragraphs as one block. The old
+			// anchored baselines ran the CJK lines through the doubled bulb.
+			// Allow for the small font's PSP coverage above the text origin.
+			mut lines := []string{cap: 6}
 			for key in ['boot_autosave_explain1', 'boot_autosave_explain2'] {
-				for line in gamescript.wrap_special_text(host.locale.twm_text(key),
-					canvas.x / 2 - 20, true, fonts) {
-					fonts.draw_centered(e.renderer, line, center_x, line_y, FontPaint{
-						role:  .small
-						scale: 2
-						color: fade
-					})
-					line_y += 36
-				}
+				lines << gamescript.wrap_special_text(host.locale.twm_text(key),
+					(canvas.x - 48) / 2, true, fonts)
 			}
+			mut text_height := 0
+			mut origins := []int{cap: lines.len}
+			for line in lines {
+				top, bottom := fonts.psp_autosave_ink(line, 2)
+				origins << text_height - top
+				text_height += bottom - top + 8
+			}
+			bulb_size := math.max(48, math.min(144, canvas.y - 60 - text_height))
+			block_h := bulb_size + 20 + text_height
+			x, y := (canvas.x - bulb_size) / 2, math.max(12, (canvas.y - block_h) / 2)
+			dst := SdlRect{x, y, bulb_size, bulb_size}
+			draw_game_texture(e.renderer, bulb, src, SdlRect{x + 4, y + 4, bulb_size, bulb_size}, alpha,
+				C.SDL_BLENDMODE_BLEND, 0)
+			draw_game_texture(e.renderer, bulb, src, dst, alpha, C.SDL_BLENDMODE_BLEND, 255)
+			draw_game_texture(e.renderer, light, src, dst, boot.bulb.light_alpha(alpha),
+				C.SDL_BLENDMODE_ADD, 255)
+			for i, line in lines {
+				fonts.draw_centered(e.renderer, line, center_x, y + bulb_size + 20 + origins[i],
+					FontPaint{role: .small, scale: 2, color: fade})
+			}
+
 		}
 		.console_show_bios_logo, .console_text, .console_load_sounds, .console_text2,
 		.console_load_textures, .console_text3 {
@@ -522,5 +532,60 @@ fn (mut e Exporter) play_wme_desktop(mut host WmeBootHost, mut session GameSessi
 		}
 		host.assets.trim_shaded()
 		clock.wait()
+	}
+}
+
+// Mirror the small-font glyph positions rather than assuming a universal
+// baseline interval. Oversize CJK glyph rectangles can exceed 36 px at 2x.
+fn (fonts GameFonts) psp_autosave_ink(text string, scale int) (int, int) {
+	paint := FontPaint{role: .small, scale: scale}
+	mut top, mut bottom := 0, 16 * scale
+	for c in text.runes() {
+		if c in [` `, ` `] { continue }
+		font, glyph := fonts.resolve(.small, c)
+		cyrillic := (c >= `А` && c <= `я`) || c == `Ё` || c == `ё`
+		extra := if cyrillic { 1 } else { 0 }
+		height := psp_font_metric(.small, glyph.source.h * scale) + extra
+		y := glyph.crop_y * scale + fonts.paint_offset(font, paint, scale) - (height - glyph.source.h * scale)
+		top = math.min(top, y)
+		bottom = math.max(bottom, y + height)
+	}
+	return top, bottom
+}
+
+// Small native bitmap for the one Hangul syllable absent from the shipped
+// font atlases. ㅆ + ㅓ + ㅁ; do not substitute a different character in text.
+// The ordinary font always wins if the source assets add it later.
+fn (mut assets GameAssets) psp_install_hangul_fallback() ! {
+	key := 'wqy-microhei_doc_psp_hangul'
+	if key in assets.fonts.catalog { return }
+	rows := [
+		'............',
+		'..#...#...#.',
+		'..#...#...#.',
+		'.#.#.#.#..#.',
+		'.#.#.#.####.',
+		'#...#...#.#.',
+		'..........#.',
+		'..........#.',
+		'............',
+		'..########..',
+		'..#......#..',
+		'..#......#..',
+		'..########..',
+		'............',
+	]
+	mut pixels := []u8{len: 12 * rows.len * 4}
+	for y, row in rows {
+		for x, c in row {
+			if c != 35 { continue }
+			for i in 0 .. 4 { pixels[(y * 12 + x) * 4 + i] = 255 }
+		}
+	}
+	atlas := assets.upload(key, XnbTexture{w: 12, h: rows.len, pixels: pixels})!
+	assets.fonts.catalog[key] = GameFont{
+		name: key
+		atlas: atlas
+		glyphs: {`썸`: SpriteGlyph{source: SdlRect{0, 0, 12, rows.len}, width: 12}}
 	}
 }

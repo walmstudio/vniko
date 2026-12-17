@@ -19,25 +19,45 @@ pub const (
 	game_data_rel = 'game/gamedata'
 )
 
-## Linux
+## Сборка на Linux
 
-Сборка: `make all`. В архиве сохранён комплектный компилятор V 0.5.2 для Linux x86_64 (`v_linux/v/vnew`). Нужны C-компилятор, системный Boehm GC и
-`pkg-config`-пакеты `sdl2` (от 2.0.18), `openal`, `sndfile`, `libarchive`
-и `libwebpdemux`.
-
-Для Ubuntu / Debian:
+Нужны оригинальные ресурсы OneShot: World Machine Edition: положите их в
+`game/content/` и `game/gamedata/` рядом с этим README либо укажите
+`GAME_DIR`. Оригинальные игровые файлы сборка не скачивает и не меняет.
 
 ```sh
-sudo apt install build-essential pkg-config libsdl2-dev libopenal-dev libsndfile1-dev libarchive-dev libwebp-dev libgc-dev
-chmod +x v_linux/v/v v_linux/v/vnew v_linux/v/thirdparty/tcc/tcc.exe
-make all
+make psp
+make linux
+# Если игра лежит отдельно:
+make psp GAME_DIR="/путь к/game"
+make linux GAME_DIR="/путь к/game"
 ```
 
-В архиве нет каталога `game/`: перед запуском скопируйте имеющиеся
-оригинальные игровые ресурсы в `game/gamedata/` и `game/content/`.
-Профиль сохранений не входит в архив. Все исправления, присутствующие
-в переданных исходниках, сохранены; повторно применять патчи не нужно.
-Консольные экспортёры пока содержат заготовки, а не готовые сборки.
+- **PSP:** собирается Sprint через `exporters/psp-rust/build.sh`, с Rust-кодом
+  рендера и V-скриптами игры. Итоговый CISO v1 на 32 МиБ:
+  `exporters/psp-rust/dist/OneShot-Sprint-profile-forge-clut8-32mb.cso`.
+  Скопируйте CSO в папку `ISO` на карте памяти. Другая папка вывода:
+  `make psp PSP_OUTPUT=/path/to/output`.
+- **Linux:** собирается нативный `./oneshot-linux` с SDL2 и OpenAL.
+  Запускайте его из папки с `game/`. Если был задан внешний `GAME_DIR`,
+  helper создаёт ссылку `game` только если на её месте ничего нет.
+
+Первый запуск требует Интернет для недостающих инструментов, но не
+`sudo`. В Linux x86-64 V закреплён на 0.5.2 и автоматически сохраняется в
+`${XDG_CACHE_HOME:-$HOME/.cache}/vniko-psp`. Там же хранятся необходимые
+для PSP PSPDEV, Rust nightly, maxcso и PSP-Forge. Установленные PSPDEV,
+maxcso, FFmpeg и Pillow переиспользуются; можно задать `V`, `PSPDEV`,
+`MAXCSO`, `FFMPEG`, `PYTHON`, `PSP_FORGE_CHECKOUT` или свой
+`VNIKO_PSP_CACHE`.
+
+Нужны базовые инструменты хоста (`make`, C/C++ компилятор, `pkg-config`,
+`git`, `curl`, `unzip`, `tar`, `cmake`; для PSP также Python 3 с pip,
+`patch` и заголовки zlib при сборке maxcso). Linux использует системные
+SDL2, OpenAL, libsndfile, libarchive, libwebp и Boehm GC, если они уже
+доступны через pkg-config. Иначе сборка скачивает закреплённые версии
+и собирает их в кэше (`VNIKO_LINUX_CACHE` при необходимости). Системные
+графические и звуковые драйверы не устанавливаются.
+Linux-бинарник с локальными библиотеками использует их из папки кэша.
 
 ```sh
 SDL_VIDEODRIVER=wayland ./oneshot-linux

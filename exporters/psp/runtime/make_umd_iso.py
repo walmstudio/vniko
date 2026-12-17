@@ -102,12 +102,13 @@ class Entry:
 
 
 class File:
-    __slots__ = ("name", "parent", "source", "size", "lba")
+    __slots__ = ("name", "parent", "source", "size", "lba", "payload")
 
-    def __init__(self, name, parent, source, size):
+    def __init__(self, name, parent, source, size, payload=None):
         self.name = name
         self.parent = parent
         self.source = source
+        self.payload = payload
         self.size = size
         self.lba = 0
 
@@ -140,7 +141,18 @@ class Tree:
         parent = self.directory(parent_path)
         if name in parent.children:
             raise SystemExit(f"error: '{iso_path}' is a directory in the image")
-        parent.files[name] = File(name, parent, source, source.stat().st_size)
+        # The on-console PO reader expects UTF-8. Normalize only marked UTF-16
+        # catalogs in the image; never rewrite the input game or UTF-8 catalogs.
+        payload = None
+        if iso_path.startswith("PSP_GAME/USRDIR/game/gamedata/loc/") and name.endswith(".po"):
+            data = source.read_bytes()
+            if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+                try:
+                    payload = data.decode("utf-16").encode("utf-8")
+                except UnicodeError as exc:
+                    raise SystemExit(f"invalid UTF-16 catalog {source}: {exc}") from exc
+        size = len(payload) if payload is not None else source.stat().st_size
+        parent.files[name] = File(name, parent, source, size, payload)
 
     def add_tree(self, iso_path, source):
         source = Path(source)
@@ -452,7 +464,9 @@ def main(argv=None):
 
         for item in files:
             image.seek(item.lba * SECTOR)
-            if item.size:
+            if item.payload is not None:
+                image.write(item.payload)
+            elif item.size:
                 copy_file(item.source, image, item.size)
             remainder = image.tell() % SECTOR
             if remainder:

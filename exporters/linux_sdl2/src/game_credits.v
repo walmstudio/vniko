@@ -24,7 +24,7 @@ fn (e Exporter) draw_game_credits(box gamescript.SpecialBox, inverted bool, font
 fn (e Exporter) draw_port_walk_credits(s GameSession, fonts GameFonts) {
 	tint := gamescript.credits_entity_tint
 	for i, line in gamescript.port_credit_lines(s.locale.current.lang_code) {
-		if pos := gamescript.port_walk_credit_position(s.world.tilemap.map_id, i, line.header, s.world.tilemap.camera) {
+		if pos := gamescript.port_walk_credit_position(s.world.tilemap.map_id, i, s.world.tilemap.camera) {
 			role := if line.header { FontRole.small } else { .game }
 			fonts.draw_centered(e.renderer, line.center, pos.x, pos.y, FontPaint{
 				role: role

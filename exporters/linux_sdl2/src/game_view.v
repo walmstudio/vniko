@@ -315,6 +315,7 @@ fn (e Exporter) draw_game_actor_at(actor gamescript.Entity, s GameSession, camer
 		// Runtime position and active state belong to the ordinary entity scheduler.
 		// Only the initial text and its font are kept in the specialized wrapper.
 		credits.entity = actor
+		if !gamescript.show_walk_credit(s.world.tilemap.map_id, credits.text) { return }
 		if pos := credits.draw_position(camera) {
 			tint := gamescript.credits_entity_tint
 			assets.fonts.draw_centered(e.renderer, s.locale.map_text(0, credits.text), pos.x, pos.y, FontPaint{

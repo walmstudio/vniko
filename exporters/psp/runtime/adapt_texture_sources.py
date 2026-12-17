@@ -175,8 +175,16 @@ def adapt(directory):
         source,
         "fn (mut assets GameAssets) load_plain(path string) !GameTexture {",
         "fn C.psp_gc_collect_under_pressure()\n\n"
+        "fn C.psp_render_finish()\n\n"
         "fn C.psp_sdl_load_cg_tiles(renderer voidptr, path &char, w &int, h &int) voidptr\n"
         "fn C.psp_sdl_load_indexed_texture(renderer voidptr, path &char, w &int, h &int) voidptr\n\n"
+        "fn C.psp_sdl_forge_enabled() int\n"
+        "fn C.psp_sdl_load_forge_texture(renderer voidptr, path &char, w &int, h &int) voidptr\n\n"
+        "fn psp_forge_candidate(name string) bool {\n"
+        "\treturn name in ['npc/sparkle_blue1', 'npc/sparkle_blue2', 'npc/sparkle_red1',\n"
+        "\t\t'npc/water_waves_blue', 'npc/water_waves_blue2', 'npc/water_waves_blue_wide',\n"
+        "\t\t'npc/water_waves_green', 'npc/water_waves_green2', 'npc/water_waves_green_tall', 'npc/water_waves_red']\n"
+        "}\n\n"
         "fn C.psp_render_shade_memory(sources u32, scratch u32)\n\n"
         "fn (assets GameAssets) psp_report_shade_memory() {\n"
         "\tif C.psp_perf_enabled() != 0 {\n"
@@ -235,6 +243,17 @@ def adapt(directory):
         "\t\t\thandle = C.psp_sdl_load_indexed_texture(assets.renderer, (resolved + '.pt8').str, &w, &h)\n"
         "\t\t}\n"
         "\t\tif handle != 0 {\n"
+        "\t\t\ttexture := GameTexture{handle, w, h}\n"
+        "\t\t\tassets.textures[resolved] = texture\n"
+        "\t\t\tassets.psp_touch_texture(resolved)\n"
+        "\t\t\treturn texture\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\tif assets.renderer != 0 && C.psp_sdl_forge_enabled() != 0 && psp_forge_candidate(path) {\n"
+        "\t\tmut w, mut h := 0, 0\n"
+        "\t\thandle := C.psp_sdl_load_forge_texture(assets.renderer, (resolved + '.forge.pt8').str, &w, &h)\n"
+        "\t\tif handle != 0 {\n"
+        "\t\t\tif C.psp_perf_enabled() != 0 { println('forge T8 plain ${path} ${w}x${h}') }\n"
         "\t\t\ttexture := GameTexture{handle, w, h}\n"
         "\t\t\tassets.textures[resolved] = texture\n"
         "\t\t\tassets.psp_touch_texture(resolved)\n"
@@ -859,21 +878,6 @@ fn (mut assets GameAssets) psp_map_clear_gids(sets []gamescript.TileSet) []bool 
         "\t\tjson2.decode[gamescript.MapEvents](core.jsonutil_strip_trailing_commas(raw))!\n"
         "\t}\n"
         "}\n\nfn (s GameSession) prepare_game_map(")
-    source = replace_once(source, "fn (mut s GameSession) load_map(",
-        "fn C.psp_gc_map_needs_collection(events_bytes usize) int\n"
-        "fn C.psp_gc_collect_before_map()\n\n"
-        "fn (mut s GameSession) load_map(")
-    source = replace_once(source,
-        "\t\tcache_hit = false\n\t\tentry := s.prepare_game_map(id, mut host)!",
-        "\t\tcache_hit = false\n"
-        "\t\t// Drop old immutable map data before allocating the large input and parser scratch.\n"
-        "\t\t// The live map keeps its own references until the load succeeds.\n"
-        "\t\tevents_bytes := os.file_size(os.join_path(host.wd, 'game/gamedata/maps', 'events_${map_file}.json'))\n"
-        "\t\tif C.psp_gc_map_needs_collection(usize(events_bytes)) != 0 {\n"
-        "\t\t\ts.map_cache = PreparedMapCache{}\n"
-        "\t\t\tC.psp_gc_collect_before_map()\n"
-        "\t\t}\n"
-        "\t\tentry := s.prepare_game_map(id, mut host)!")
     game_map.write_text(source)
 
     oneshot = directory / "wme_oneshot.v"
@@ -1258,6 +1262,17 @@ fn (e Exporter) draw_oneshot_settings(fonts GameFonts, locale gamescript.Languag
         "\tids := s.loaded.event_ids\n"
         "\tC.psp_actor_scan_begin(&s.world, ids.data, ids.len)\n"
         "\tdefer { C.psp_actor_scan_end() }")
+    # Refresh safely stays a no-op for a selected single unconditional page.
+    # This avoids copying GameWorld into refresh_page for hundreds of water actors.
+    source = replace_once(source, "\t\tactor.refresh_page(s.world)!\n",
+        "\t\tif psp_actor_requires_page_refresh(&actor) {\n"
+        "\t\t\tactor.refresh_page(s.world)!\n\t\t}\n")
+    # Keep wrapping, map collisions and NPC collisions on the original path.
+    # resolve_actor_collisions first resets this field even when both layers are ignored.
+    source = replace_once(source, "\t\ts.world.resolve_actor_collisions(mut actor, ids)!\n",
+        "\t\tif !s.world.tilemap.wrapping && actor.state.ignore_map_collision && actor.state.ignore_npc_collision {\n"
+        "\t\t\tactor.state.collision_direction = 0\n"
+        "\t\t} else {\n\t\t\ts.world.resolve_actor_collisions(mut actor, ids)!\n\t\t}\n")
     source = replace_once(source, "\tfor id in ids {\n\t\tmut actor :=",
                           "\tfor index, id in ids {\n\t\tmut actor :=")
     source = replace_once(source, "\t\t\t\ts.world.entities[id] = actor\n\t\t\t\ts.run_main(",
@@ -1269,6 +1284,12 @@ fn (e Exporter) draw_oneshot_settings(fonts GameFonts, locale gamescript.Languag
         "\t\tC.psp_actor_scan_refresh(index, &actor)\n\t}\n"
         "\tC.psp_actor_scan_end()\n\ts.world.player.entity.tick_character_aberration")
     source = replace_once(source, "fn (mut e Exporter) play_game(",
+        "@[inline]\n"
+        "fn psp_actor_requires_page_refresh(actor &gamescript.Entity) bool {\n"
+        "\tif !actor.state.active || actor.state.current_page_index != 0 || actor.event.pages.len != 1 { return true }\n"
+        "\tc := actor.event.pages[0].condition\n"
+        "\treturn c.switch1_valid || c.switch2_valid || c.variable_valid || c.self_switch_valid\n"
+        "}\n\n"
         "fn C.psp_log_game_memory(map_id int)\n"
         "fn C.psp_actor_scan_begin(world voidptr, ids voidptr, count int)\n"
         "fn C.psp_actor_scan_refresh(index int, actor voidptr)\n"
@@ -1844,7 +1865,238 @@ fn (e Exporter) psp_draw_oneshot_chrome(mut assets GameAssets, w gamescript.TWMW
             "\t\t\tvictims << path\n\t\t}"))
 
     adapt_profile(directory)
+    adapt_map_boundary(directory)
+
+
+def adapt_map_boundary(directory):
+    # This runs only on the PSP build's private copy of the Linux exporter.
+    session = directory / "game_session.v"
+    session.write_text(replace_once(session.read_text(), "struct GameSession {\n\tread_only_profile bool\nmut:\n",
+        "struct GameSession {\n\tread_only_profile bool\nmut:\n\tpsp_map_epoch u64\n\tpsp_map_ready bool\n"))
+
+    boot = directory / "wme_boot.v"
+    with boot.open("a") as out:
+        out.write("""
+
+fn psp_map_texture(path string) bool {
+	return path.contains('/tilesets/') || path.contains('/autotiles/')
+		|| path.contains('/panoramas/') || path.contains('/fogs/')
+		|| path.contains('/npc/') || path.contains('/lightmaps/')
+}
+
+fn (mut assets GameAssets) psp_release_map_textures() {
+	// No more draws can be submitted by the old map. Retain the completed
+	// framebuffer/targets, fonts, modeless windows, pointer and script pictures.
+	C.psp_render_finish()
+	assets.psp_ground_cache.trim(0, true)
+	assets.psp_visible_sprites = []gamescript.SpriteDraw{}
+	assets.psp_depth_actors = []DepthActor{}
+	assets.psp_actor_sheets = map[string]PspActorSheet{}
+	assets.shade_sources = map[string]XnbTexture{}
+	assets.shade_scratch = []u8{}
+	assets.psp_shade_source_bytes = 0
+	assets.psp_report_shade_memory()
+
+	for path in assets.textures.keys() {
+		if !psp_map_texture(path) { continue }
+		tex := assets.textures[path] or { continue }
+		// A recently cached UI layer may share an NPC sheet. SDL destruction
+		// invalidates cached commands, but keeping that sheet avoids rebuilding UI.
+		if tex.texture != 0 && C.psp_sdl_ui_uses_texture(tex.texture) != 0 { continue }
+		if tex.texture != 0 { C.SDL_DestroyTexture(tex.texture) }
+		assets.textures[path] = GameTexture{}
+		assets.textures.delete(path)
+		assets.psp_texture_last_used.delete(path)
+	}
+	for path in assets.shaded.keys() {
+		if !psp_map_texture(path) { continue }
+		variants := assets.shaded[path] or { continue }
+		mut keep := []ShadedTexture{}
+		for variant in variants {
+			tex := variant.texture
+			if tex.texture != 0 && C.psp_sdl_ui_uses_texture(tex.texture) != 0 {
+				keep << variant
+				continue
+			}
+			if tex.texture != 0 { C.SDL_DestroyTexture(tex.texture) }
+			assets.shaded_bytes -= i64(tex.w) * tex.h * 4
+			assets.shaded_count--
+		}
+		// V's map.delete need not clear pointer-bearing value slots.
+		assets.shaded[path] = keep
+		if keep.len == 0 { assets.shaded.delete(path) }
+	}
+}
+""")
+
+    game_map = directory / "game_map.v"
+    source = game_map.read_text()
+    signature = ("fn (mut s GameSession) load_map(id int, x f32, y f32, "
+                 "direction gamescript.Direction, mut host WmeBootHost) ! {")
+    source = replace_once(source, signature, """fn C.psp_gc_map_needs_collection(events_bytes usize) int
+fn C.psp_gc_collect_before_map()
+
+fn psp_require_map_files(wd string, id int) ! {
+	// Missing destination files can be rejected without tearing down the map.
+	// Parse/allocation failures after detachment are terminal.
+	map_dir := os.join_path(wd, 'game/gamedata/maps')
+	if id < 1 || !os.is_file(os.join_path(map_dir, 'map${id}.tmx'))
+		|| !os.is_file(os.join_path(map_dir, 'events_map${id}.json')) {
+		return error('missing PSP map data for map${id}')
+	}
+}
+
+""" + signature + """
+	psp_require_map_files(host.wd, id)!
+	// Failure must unwind to the existing fatal/error UI, not resume with
+	// an empty map or allow it to be saved. No save/restore rollback writes.
+	s.psp_map_ready = false
+	s.psp_map_epoch++
+	s.psp_load_released_map(id, x, y, direction, mut host) or {
+		s.closed = true
+		return err
+	}
+	s.psp_map_ready = true
+}
+
+fn (mut s GameSession) psp_release_live_map(mut assets GameAssets) {
+	// Only the visual/tween state and scalar shake cross map boundaries.
+	// Keep s.main_runner, common runners, player/followers, globals, pictures
+	// and locale.map_strings (needed by old runner's post-transfer text).
+	C.psp_actor_scan_end()
+	s.world.tilemap = gamescript.TileMapManager{
+		visual: s.world.tilemap.visual
+		shake_offset: s.world.tilemap.shake_offset
+	}
+	s.world.entities = map[int]gamescript.Entity{}
+	s.world.footprints = []gamescript.Footprint{}
+	s.world.footsplashes = []gamescript.Footsplash{}
+	s.bubbles = []MapMoodbubble{}
+	s.loaded = LoadedGameMap{}
+	s.parallel = gamescript.keep_global_parallel_runners(s.parallel)
+	s.map_cache = PreparedMapCache{}
+	assets.psp_release_map_textures()
+}
+
+fn (mut s GameSession) psp_load_released_map(id int, x f32, y f32, direction gamescript.Direction, mut host WmeBootHost) ! {
+	previous_map := s.world.tilemap.map_id""")
+    start = source.index("\tkey := ", source.index(signature))
+    end = source.index("\tmut tilemap := prepared.runtime_tilemap()\n", start)
+    assert source.count("\tmut cache_hit := true\n", start, end) == 1
+    source = source[:start] + """	// Do not retain both maps (as the desktop prepared-map LRU does).
+	// Drop source ownership and fence GE before reading destination assets.
+	if previous_map != 0 {
+		s.psp_release_live_map(mut host.assets)
+		C.psp_gc_collect_before_map()
+	} else {
+		events_bytes := os.file_size(os.join_path(host.wd, 'game/gamedata/maps', 'events_' + map_file + '.json'))
+		if C.psp_gc_map_needs_collection(usize(events_bytes)) != 0 {
+			C.psp_gc_collect_before_map()
+		}
+	}
+	cache_hit := false
+	prepared := s.prepare_game_map(id, mut host)!
+""" + source[end:]
+    source = replace_once(source, "\tmut tilemap := prepared.runtime_tilemap()",
+        "\t// No prepared entry is cached on PSP: transfer, do not clone, mutable geometry.\n"
+        "\tmut tilemap := prepared.tilemap")
+    source = replace_once(source, "sets: prepared.runtime_sets(),", "sets: prepared.sets,")
+    source = replace_once(source, "\ts.bubbles.clear()\n\ts.world.footprints.clear()\n"
+        "\ts.world.footsplashes.clear()\n\ts.world.player.footprint_timer = 0\n"
+        "\ts.world.entities.clear()\n\ts.parallel = gamescript.keep_global_parallel_runners(s.parallel)\n",
+        "\ts.world.player.footprint_timer = 0\n")
+    source = replace_once(source, "\thost.assets.psp_ground_cache.trim(0, true)\n\tif id >= 2",
+        "\tif id >= 2")
+    game_map.write_text(source)
+
+    loop = directory / "game_loop.v"
+    source = loop.read_text()
+    source = replace_once(source, "\tphases := s.oneshot.frame_begin(",
+        "\tmap_epoch := s.psp_map_epoch\n\tphases := s.oneshot.frame_begin(")
+    source = replace_once(source, "\t\t\t\ts.tick_game_map(mut host)!\n\t\t\t\ts.tick_collectibles",
+        "\t\t\t\ts.tick_game_map(mut host)!\n"
+        "\t\t\t\tif s.psp_map_epoch != map_epoch { break }\n\t\t\t\ts.tick_collectibles")
+    source = replace_once(source, "\t}\n\thost.tick_song_fade()\n\thost.tick_bgs_fade()\n\ts.sync_song_unlock(host)",
+        "\t\tif s.psp_map_epoch != map_epoch { break }\n\t}\n"
+        "\thost.tick_song_fade()\n\thost.tick_bgs_fade()\n\ts.sync_song_unlock(host)")
+    actor_start = source.index("fn (mut s GameSession) tick_game_map(")
+    actor_end = source.index("fn (mut s GameSession) sync_route_trigger(", actor_start)
+    actors = source[actor_start:actor_end]
+    actors = replace_once(actors, "\tmap_id := s.world.tilemap.map_id", "\tmap_epoch := s.psp_map_epoch")
+    actors = replace_once(actors, "if s.world.tilemap.map_id != map_id {", "if s.psp_map_epoch != map_epoch {")
+    actors = replace_once(actors, "\ts.tick_player(mut host)!\n",
+        "\ts.tick_player(mut host)!\n\tif s.psp_map_epoch != map_epoch { return }\n")
+    source = source[:actor_start] + actors + source[actor_end:]
+    loop.write_text(source)
+
+    save = directory / "game_save.v"
+    source = save.read_text()
+    anchor = "fn (mut s GameSession) snapshot_game(host WmeBootHost, main_event ?gamescript.EventRunnerData) !gamescript.SaveData {"
+    save.write_text(replace_once(source, anchor, anchor + "\n"
+        "\tif !s.psp_map_ready { return error('cannot save before PSP map load completes') }"))
+
+    effects = directory / "game_effects.v"
+    source = effects.read_text()
+    source = replace_once(source, "\tgamescript.validate_game_save(data)!\n",
+        "\tgamescript.validate_game_save(data)!\n"
+        "\tsaved_tile := data.tile_map_save_data or { return error('save is missing map data') }\n"
+        "\tpsp_require_map_files(host.wd, saved_tile.current_map)!\n")
+    source = replace_once(source, "\tplan := s.saves.apply_save(",
+        "\tmut restore_complete := false\n"
+        "\tdefer {\n"
+        "\t\tif !restore_complete {\n"
+        "\t\t\ts.psp_map_ready = false\n"
+        "\t\t\ts.closed = true\n"
+        "\t\t}\n\t}\n"
+        "\tplan := s.saves.apply_save(")
+    effects.write_text(replace_once(source, "\ts.restored = true\n",
+        "\trestore_complete = true\n\ts.restored = true\n"))
+
+    debug_menu = directory / "game_debug_menu.v"
+    source = debug_menu.read_text()
+    anchor = "\t\ts.restore_game_file('debug_save${slot}.dat', true, mut host) or {\n"
+    debug_menu.write_text(replace_once(source, anchor, anchor
+        + "\t\t\tif s.closed && !s.psp_map_ready { return err }\n"))
+
+
+def adapt_psp_font_alpha(directory):
+    xnb = directory / "xnb.v"
+    t = xnb.read_text()
+    t = replace_once(t, "if fmt_code != 0 || w_val <= 0",
+        "if fmt_code !in [u32(0), u32(0x38414650)] || w_val <= 0")
+    t = replace_once(t, "level0 := w_val * h_val * 4",
+        "level0 := w_val * h_val * (if fmt_code == 0 { 4 } else { 1 })")
+    xnb.write_text(t)
+    font = directory / "game_font.v"
+    t = font.read_text()
+    anchor = "\t\tdecoded := load_xnb_sprite_font(os.join_path(assets.wd, 'game/content', name + '.xnb'))!"
+    # Reference PSP editions lacking the alpha uploader keep loading original XNB.
+    if "assets.psp_upload_font(name, decoded.atlas)" in t:
+        t = replace_once(t, anchor,
+            "\t\tstaged := os.join_path(assets.wd, 'game/content', name + '.a8f')\n"
+            "\t\tpath := if os.is_file(staged) { staged } else { os.join_path(assets.wd, 'game/content', name + '.xnb') }\n"
+            "\t\tdecoded := load_xnb_sprite_font(path)!")
+    font.write_text(t)
+
+
+def adapt_hangul_fallback(directory):
+    path = directory / "game_font.v"
+    src = path.read_text()
+    src = replace_once(src, "\tassets.language = locale.lang_code",
+        "\tif locale.lang_code == 'ko' { assets.psp_install_hangul_fallback()! }\n"
+        "\tassets.language = locale.lang_code")
+    at = "\treturn japanese, japanese.glyphs[character] or { japanese.glyphs[`?`] }"
+    src = replace_once(src, at, "\tif glyph := japanese.glyphs[character] { return japanese, glyph }\n"
+        "\tif character == `썸` {\n"
+        "\t\tif fallback := fonts.catalog['wqy-microhei_doc_psp_hangul'] {\n"
+        "\t\t\treturn fallback, fallback.glyphs[character]\n"
+        "\t\t}\n"
+        "\t}\n" + at)
+    path.write_text(src)
 
 
 if __name__ == "__main__":
+    directory = Path(sys.argv[1])
     adapt(Path(sys.argv[1]))
+    adapt_hangul_fallback(directory)
+    adapt_psp_font_alpha(directory)
