@@ -1,93 +1,55 @@
-// oneshot-port — RenderWare-style port of OneShot to PS2 / PS3 / X360 / Linux.
-//
-// Architecture:
-//   core/            — platform-agnostic kernel. Owns data formats (gamedata),
-//                      scene graph, tilemap logic, and abstract interfaces
-//                      (Renderer / Audio / Input / Fs). No OS calls live here.
-//   exporters/<tgt>/ — one exporter per hardware target. Each implements the
-//                      core interfaces against real APIs and links a main().
-//                      linux_sdl2 is the dev/reference target; ps2/ps3/x360
-//                      are stubbed (cross-toolchains wired in later).
-//   tools/           — data tooling (gamedata inspection/packing).
-//
-// Language: V (compiler bundled at v_linux/v, prebuilt `v` + `vnew`).
-// Data: read game/gamedata directly (TMX maps, oneshot_*.json metadata, PNG).
+# VNIKO
 
-#default_module_type := 'executable'
+Неофициальный порт **OneShot: World Machine Edition**. Игровая логика и скрипты перенесены на [V](https://vlang.io/), а платформенные экспортёры отвечают за графику, звук, ввод и чтение ресурсов. Linux служит эталонной платформой для разработки, PSP — первый консольный порт.
 
-pub const (
-	game_data_rel = 'game/gamedata'
-)
+## Статус платформ
 
-## Сборка на Linux
+Галочка означает, что есть рабочая сборка, а не только план реализации.
 
-Нужны оригинальные ресурсы OneShot: World Machine Edition: положите их в
-`game/content/` и `game/gamedata/` рядом с этим README либо укажите
-`GAME_DIR`. Оригинальные игровые файлы сборка не скачивает и не меняет.
+- [x] **Linux (x86-64)** — нативная сборка с SDL2 и OpenAL.
+- [x] **PlayStation Portable** — обычная история и Solstice пройдены на PSP-3000 с ARK-V. `make psp` собирает образ CSO с профилем 32 МиБ. Работа на PSP-1000 пока не подтверждена.
+- [ ] **PlayStation 2** — [план экспортёра](exporters/ps2/README.md), рабочей сборки нет.
+- [ ] **PlayStation 3** — [план экспортёра](exporters/ps3/README.md), рабочей сборки нет.
+- [ ] **Xbox 360** — [план экспортёра](exporters/x360/README.md), рабочей сборки нет.
+
+## Сборка
+
+Сборка запускается на Linux x86-64. Нужна своя копия **OneShot: World Machine Edition**. Положите каталоги `content/` и `gamedata/` в `game/` в корне проекта или рядом с каталогом репозитория. Можно указать и произвольный путь к папке с обоими каталогами:
 
 ```sh
-make psp
-make linux
-# Если игра лежит отдельно:
 make psp GAME_DIR="/путь к/game"
 make linux GAME_DIR="/путь к/game"
 ```
 
-- **PSP:** собирается Sprint через `exporters/psp-rust/build.sh`, с Rust-кодом
-  рендера и V-скриптами игры. Итоговый CISO v1 на 32 МиБ:
-  `exporters/psp-rust/dist/OneShot-Sprint-profile-forge-clut8-32mb.cso`.
-  Скопируйте CSO в папку `ISO` на карте памяти. Другая папка вывода:
-  `make psp PSP_OUTPUT=/path/to/output`.
-- **Linux:** собирается нативный `./oneshot-linux` с SDL2 и OpenAL.
-  Запускайте его из папки с `game/`. Если был задан внешний `GAME_DIR`,
-  helper создаёт ссылку `game` только если на её месте ничего нет.
+Если ресурсы уже лежат в одном из стандартных мест, достаточно `make psp` или `make linux`. Сборка не скачивает и не изменяет игровые ресурсы. Git-репозиторий содержит исходники порта, а не копию игры.
 
-Первый запуск требует Интернет для недостающих инструментов, но не
-`sudo`. В Linux x86-64 V закреплён на 0.5.2 и автоматически сохраняется в
-`${XDG_CACHE_HOME:-$HOME/.cache}/vniko-psp`. Там же хранятся необходимые
-для PSP PSPDEV, Rust nightly, maxcso и PSP-Forge. Установленные PSPDEV,
-maxcso, FFmpeg и Pillow переиспользуются; можно задать `V`, `PSPDEV`,
-`MAXCSO`, `FFMPEG`, `PYTHON`, `PSP_FORGE_CHECKOUT` или свой
-`VNIKO_PSP_CACHE`.
+### PSP
 
-Нужны базовые инструменты хоста (`make`, C/C++ компилятор, `pkg-config`,
-`git`, `curl`, `unzip`, `tar`, `cmake`; для PSP также Python 3 с pip,
-`patch` и заголовки zlib при сборке maxcso). Linux использует системные
-SDL2, OpenAL, libsndfile, libarchive, libwebp и Boehm GC, если они уже
-доступны через pkg-config. Иначе сборка скачивает закреплённые версии
-и собирает их в кэше (`VNIKO_LINUX_CACHE` при необходимости). Системные
-графические и звуковые драйверы не устанавливаются.
-Linux-бинарник с локальными библиотеками использует их из папки кэша.
+`make psp` запускает [PSP-Rust](exporters/psp-rust/build.sh). Rust используется в части рендеринга и вспомогательных операциях; игровая логика и скрипты остаются на V.
 
-```sh
-SDL_VIDEODRIVER=wayland ./oneshot-linux
-HEADLESS=1 ./oneshot-linux
-HEADLESS=1 ./oneshot-linux --map 12
-make test-load test-linux
-```
+Готовый образ: `exporters/psp-rust/dist/OneShot-Sprint-profile-forge-clut8-32mb.cso`. Скопируйте его в `ISO/` на карте памяти PSP с прошивкой, поддерживающей запуск CSO. Другую папку вывода можно задать через `make psp PSP_OUTPUT="/путь к/сборкам"`.
 
-Запуск: заставка WALM → BIOS → рабочий стол.
-Сплэш TWM занимает весь экран и раскрывает рабочий стол.
-На новом профиле пройди обучение.
-Открой OneShot двойным кликом.
-Повтор обучения и упражнения с файлами — в папке «Помощь».
-Заставка хранится в `game/content/intro/` (WebP и WAV).
-Для сборки и запуска `ffmpeg` не нужен.
-Титул и игра рисуются в окне OneShot в пропорциях 4:3.
-Клавиша F разворачивает окно OneShot внутри TWM.
-Режим масштабирования выбирается в настройках игры.
-Выбери `Start`, подтверждай диалоги клавишей Enter и пройди ввод имени.
-Стрелки — движение, Enter или Z — взаимодействие, S — инвентарь.
-При наличии сохранения OneShot сразу открывает `INIT` для продолжения.
+### Linux
 
-Свой профиль порт хранит в `$XDG_CONFIG_HOME/OneShotWME-port`
-или `~/.config/OneShotWME-port`. Для чтения другого профиля:
-`./oneshot-linux --save-dir /путь/к/OneShotWME`.
-Этот режим не пишет в указанный каталог. Совместимость с сейвами
-оригинального релиза ещё не проверена.
+`make linux` собирает `./oneshot-linux`. Запускайте его из корня проекта. При внешнем `GAME_DIR` скрипт создаёт ссылку `game` только если этот путь свободен. На рабочем столе World Machine откройте OneShot двойным щелчком.
 
-Игровой код находится в `core/gamescript/`, Linux-экспортёр — в `exporters/linux_sdl2/`.
-Шрифты выбираются по языку из оригинальных XNB в `game/content/`.
+Профиль хранится в `$XDG_CONFIG_HOME/OneShotWME-port` (обычно `~/.config/OneShotWME-port`). Совместимость с сохранениями оригинальной игры не гарантируется. Для диагностики есть запуск напрямую на карту: `HEADLESS=1 ./oneshot-linux --map 12`.
 
-`--map <id>` открывает карту напрямую для диагностики. В этом режиме
-музыку можно выбрать вручную: `--music '30 Factory.ogg'`.
+### Зависимости
+
+Для первой сборки нужны интернет и обычные инструменты Linux: `make`, C/C++-компилятор, `pkg-config`, `git`, `curl`, `tar`, `unzip` и `cmake`. Для PSP также нужны Python 3 с pip, `patch` и заголовки zlib, если приходится собирать maxcso.
+
+Скрипты переиспользуют подходящие установленные инструменты или скачивают закреплённые версии в пользовательский кэш, без `sudo`. Для PSP это V, PSPDEV, Rust nightly, maxcso и PSP-Forge. На Linux сначала ищутся системные SDL2, OpenAL, libsndfile, libarchive, libwebp и Boehm GC; недостающие зависимости собираются локально. Если Linux-бинарник использует локальные библиотеки, не удаляйте их из кэша.
+
+## Языки
+
+Порт использует оригинальные локализации: английскую, французскую, испанскую, бразильскую португальскую, японскую, корейскую, русскую, итальянскую и обе китайские (упрощённую и традиционную). На PSP в PPSSPP проверены запуск и вход на первую карту во всех десяти языках. Это не означает полного прохождения на каждом языке или проверки всех локализаций на реальной консоли.
+
+## Где что лежит
+
+- [`core/`](core/) — общая логика, карты и интерфейсы платформ; игровые скрипты в [`core/gamescript/`](core/gamescript/).
+- [`exporters/linux_sdl2/`](exporters/linux_sdl2/) — нативный Linux-экспортёр.
+- [`exporters/psp-rust/`](exporters/psp-rust/) — сборка PSP и Rust-компоненты; [`exporters/psp/runtime/`](exporters/psp/runtime/) — низкоуровневый рантайм и подготовка ресурсов PSP.
+
+За перенос кода на V и портирование — **WebMast**. OneShot и World Machine Edition принадлежат их создателям; VNIKO не является официальным релизом.
+
