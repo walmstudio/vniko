@@ -1,4 +1,4 @@
-# VNIKO
+# VNIKO <img width="48" height="48" alt="VNIKO-Anonymous-48px" src="https://github.com/user-attachments/assets/aad49e36-f75a-4fee-89f5-dc7c1b8c2bbe" />
 
 Неофициальный порт **OneShot: World Machine Edition**. Игровая логика и скрипты перенесены на [V](https://vlang.io/), а платформенные экспортёры отвечают за графику, звук, ввод и чтение ресурсов. Linux служит эталонной платформой для разработки, PSP — первый консольный порт.
 
